@@ -15,6 +15,8 @@ export interface Task {
   pinned_at?: string | null;
   description: string;
   goal: string;
+  goal_truncated?: boolean; // task list only: goal is an excerpt ending in "…"; api.task has the full text
+  goal_hash?: string; // with goal_truncated: identifies the full goal
   status: TaskStatus;
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)
@@ -585,6 +587,9 @@ export interface Finding {
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
   cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
+  cvss_vector?: string; // canonical CVSS v3.1 base vector; absent when unscored
+  cvss_score?: number; // derived from cvss_vector server-side; never stored or client-set
+  cvss_rating?: string; // qualitative rating derived from cvss_score (none|low|medium|high|critical)
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
@@ -982,6 +987,7 @@ export interface TrafficExchange {
   id: string;
   ts: string;
   host: string;
+  task_id?: string;
   method: string;
   url: string;
   status: number;
