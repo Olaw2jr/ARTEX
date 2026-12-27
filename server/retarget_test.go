@@ -80,13 +80,17 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 		t.Fatalf("goal node payload not updated: %+v", gp)
 	}
 	cs, _ := task.Store.ListConstraints()
-	if len(cs) != 1 || !strings.Contains(cs[0].Text, "new-4791.ctf.local") {
+	if len(cs) != 1 || !strings.Contains(cs[0].Text, "new-4791.ctf.local") || !cs[0].UpdatedAt.After(cs[0].CreatedAt) {
 		t.Fatalf("constraint not updated: %+v", cs)
 	}
 	staleNode, _ := task.Store.GetNode(staleID)
 	keepNode, _ := task.Store.GetNode(keepID)
 	if staleNode.State != "stopped" || keepNode.State != "open" {
 		t.Fatalf("intent states mismatch: stale=%s keep=%s", staleNode.State, keepNode.State)
+	}
+	var stamped bool
+	if err := m.pg.QueryRow(`SELECT completed_at IS NOT NULL FROM exploration_nodes WHERE id=$1`, staleID).Scan(&stamped); err != nil || !stamped {
+		t.Fatalf("stopped intent has no completion time: stamped=%v err=%v", stamped, err)
 	}
 	scopes, err := m.Assets().ListTaskScope(mustTaskID(t, task.ID))
 	if err != nil {

@@ -631,7 +631,7 @@ const goalDecompositionSkipped = "skipped"
 // seedRawGoal makes the goal of the task, as typed, its single goal node. extra adds
 // payload fields.
 func seedRawGoal(t *Task, extra map[string]any) ([]goalSpec, error) {
-	g := strings.TrimSpace(t.Goal)
+	g := strings.TrimSpace(t.goalSnapshot())
 	payload := map[string]any{"text": g}
 	maps.Copy(payload, extra)
 	origin, _ := t.Store.OriginFactID()
@@ -649,7 +649,7 @@ func seedRawGoal(t *Task, extra map[string]any) ([]goalSpec, error) {
 // wait for the model call that decomposes it. On an error the task decomposes its
 // goal as usual.
 func (s *Server) skipGoalDecomposition(t *Task) {
-	if strings.TrimSpace(t.Goal) == "" {
+	if strings.TrimSpace(t.goalSnapshot()) == "" {
 		return
 	}
 	if _, err := seedRawGoal(t, map[string]any{"decomposition": goalDecompositionSkipped}); err != nil {
@@ -685,7 +685,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	if t == nil {
 		return nil, fmt.Errorf("task is nil")
 	}
-	if strings.TrimSpace(t.Goal) == "" {
+	if strings.TrimSpace(t.goalSnapshot()) == "" {
 		return nil, fmt.Errorf("task %s has empty goal", t.ID)
 	}
 	if goals, err := skippedGoals(t); err != nil || len(goals) > 0 {
@@ -700,7 +700,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
+	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.goalSnapshot(), t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
 	s.engine.EndLLMCall(t.ID)
 	if err != nil {
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {

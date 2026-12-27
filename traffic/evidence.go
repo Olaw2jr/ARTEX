@@ -207,7 +207,7 @@ func (t *Traffic) LatestProbeResponse(host, path string, sinceTS int64) (status 
 		}
 	}
 	if matchID == "" {
-		return 0, 0, "", false, nil
+		return 0, 0, "", false, rows.Err()
 	}
 	var resp []byte
 	var respBlob sql.NullString

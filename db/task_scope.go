@@ -615,6 +615,18 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 		if existing.Kind == "subdomain" {
 			return cand.Domain == existing.Domain
 		}
+	case "exact_host":
+		eDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(existing.Domain)), ".")
+		cDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(cand.Domain)), ".")
+		if eDom == "" || cDom == "" {
+			return false
+		}
+		if existing.Kind == "root_domain" {
+			return cDom == eDom || strings.HasSuffix(cDom, "."+eDom)
+		}
+		if existing.Kind == "subdomain" || existing.Kind == "exact_host" {
+			return cDom == eDom
+		}
 	case "ip", "cidr":
 		if existing.Net == "" || cand.Net == "" {
 			return false
@@ -761,6 +773,9 @@ const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
     WHERE d.task_id = ts.task_id AND d.source <> 'auto' AND (
          (d.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL
           AND (ts.domain = d.domain OR right(ts.domain, length(d.domain)+1) = '.' || d.domain))
+      OR (d.kind = 'exact_host' AND ts.kind = 'exact_host'
+          AND rtrim(lower(btrim(ts.domain)), '.') <> ''
+          AND rtrim(lower(btrim(ts.domain)), '.') = rtrim(lower(btrim(d.domain)), '.'))
       OR (d.kind IN ('ip','cidr') AND ts.net IS NOT NULL AND ts.net <<= d.net)
     )
   ))`
@@ -783,6 +798,13 @@ scope_matches AS (
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM scope_rows ts JOIN assets a ON a.domain = ts.domain
   WHERE ts.kind='subdomain'
+  UNION
+  SELECT a.id, a.company_id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM scope_rows ts JOIN assets a
+    ON ` + normAssetDomain + ` <> ''
+   AND ` + normAssetDomain + ` = rtrim(lower(btrim(ts.domain)), '.')
+  WHERE ts.kind='exact_host'
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -832,7 +854,9 @@ tested AS (
 // task_scope + assets; expID indexes the fact anchors. Reference figure only.
 func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
-	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows)
+	if err := s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows); err != nil {
+		return nil, err
+	}
 	return s.readCoverage(cov, `WITH `+covTargetCTE+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
@@ -1172,8 +1196,10 @@ func (s *AssetStore) ListUntestedAssets(taskID, expID int64, typ string, limit, 
 		args = append(args, typ)
 	}
 	var total int
-	_ = s.db.QueryRow(`WITH `+covTargetCTE+`
-SELECT count(*) FROM target t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total)
+	if err := s.db.QueryRow(`WITH `+covTargetCTE+`
+SELECT count(*) FROM target t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
@@ -1276,7 +1302,7 @@ WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
 		return false, nil
 	}
 	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,'') FROM task_scope
-WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain')`, taskID)
+WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain','exact_host')`, taskID)
 	if err != nil {
 		return false, err
 	}
