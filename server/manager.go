@@ -202,6 +202,21 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 	return t.lifecycleSnapshotLocked()
 }
 
+// goalSnapshot and setGoal read and replace the goal under lifecycleMu: a
+// retarget changes it while the planner runs and other requests list and search
+// the tasks. Read a published task's goal only through goalSnapshot.
+func (t *Task) goalSnapshot() string {
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.Goal
+}
+
+func (t *Task) setGoal(goal string) {
+	t.lifecycleMu.Lock()
+	defer t.lifecycleMu.Unlock()
+	t.Goal = goal
+}
+
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
 		Name:           t.Name,

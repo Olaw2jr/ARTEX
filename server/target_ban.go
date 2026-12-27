@@ -210,12 +210,12 @@ var (
 
 func (e *Engine) taskHosts(t *Task) taskHosts {
 	th := taskHosts{}
-	for _, tg := range commandTargets(t.Goal) {
+	for _, tg := range commandTargets(t.goalSnapshot()) {
 		if tg.Kind != intercept.TargetCIDR {
 			th.targets = append(th.targets, tg)
 		}
 	}
-	for _, name := range bareHosts(t.Goal) {
+	for _, name := range bareHosts(t.goalSnapshot()) {
 		th.targets = append(th.targets, intercept.Target{Host: name})
 	}
 	id, err := strconv.ParseInt(t.ID, 10, 64)

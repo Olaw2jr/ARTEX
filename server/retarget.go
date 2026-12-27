@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -31,43 +32,73 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 		return nil, 0, err
 	}
 	s.m.mu.Lock()
-	t.Goal = res.UpdatedGoal
+	t.setGoal(res.UpdatedGoal)
 	s.m.mu.Unlock()
 
-	// Kill running or open intents still targeting oldHost.
-	staleCount := 0
-	if t.Store != nil {
-		intents, _ := t.Store.ListByKind(db.KindIntent, 500)
-		for _, in := range intents {
-			if in.State != "open" && in.State != "running" && in.State != "paused" {
-				continue
-			}
-			var p struct {
-				Summary string `json:"summary"`
-			}
-			_ = json.Unmarshal(in.Payload, &p)
-			if !db.MentionsHost(p.Summary, res.OldHost) {
-				continue
-			}
-			if in.State == "running" && s.engine != nil {
-				_ = s.engine.KillWork(in.ID)
-			}
-			if err := t.Store.SetNodeState(in.ID, "stopped"); err == nil {
-				staleCount++
-			}
-		}
+	staleCount, staleErr := s.stopIntentsForHost(t, res.OldHost)
+	summary := fmt.Sprintf("Task retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount)
+	if staleErr != nil {
+		// The new target is already committed, so report the leftovers, not a failure.
+		log.Printf("[retarget] task %s: stopping intents for %s: %v", taskID, res.OldHost, staleErr)
+		summary += "; some intents for the old host could not be stopped, check the intent list"
 	}
 	s.seed(t, newBaseURL)
 	if s.engine != nil {
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
-			Summary: fmt.Sprintf("Task retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount),
+			Summary: summary,
 		})
 	}
 	t.Notify()
 	log.Printf("[retarget] task %s retargeted %s -> %s (stale_intents=%d)", taskID, res.OldHost, res.NewHost, staleCount)
 	return res, staleCount, nil
+}
+
+// stopIntentsForHost stops every open, running or paused intent of t that names
+// host and returns how many it stopped. One that cannot be stopped does not keep
+// the others running; the errors are joined.
+func (s *Server) stopIntentsForHost(t *Task, host string) (int, error) {
+	if t.Store == nil {
+		return 0, nil
+	}
+	intents, err := t.Store.ListAllByKind(db.KindIntent, 500)
+	if err != nil {
+		return 0, fmt.Errorf("list intents: %w", err)
+	}
+	stopped := 0
+	var errs []error
+	for _, in := range intents {
+		if in.State != "open" && in.State != "running" && in.State != "paused" {
+			continue
+		}
+		var p struct {
+			Summary string `json:"summary"`
+		}
+		_ = json.Unmarshal(in.Payload, &p)
+		if !db.MentionsHost(p.Summary, host) {
+			continue
+		}
+		ok, err := t.Store.CompareAndSetIntentState(in.ID, in.State, "stopped")
+		if err == nil && !ok && in.State != "running" {
+			// A worker or an operator message claimed it after the list was read.
+			ok, err = t.Store.CompareAndSetIntentState(in.ID, "running", "stopped")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("intent %d: %w", in.ID, err))
+			continue
+		}
+		if !ok {
+			continue // it ended meanwhile
+		}
+		stopped++
+		// After the state write, so the run cannot settle first and leave a
+		// checkpoint that offers the old host for continuation.
+		if s.engine != nil {
+			_ = s.engine.KillWork(in.ID) // an error means that nothing runs
+		}
+	}
+	return stopped, errors.Join(errs...)
 }
 
 // retargetTaskHandler handles POST /api/tasks/{id}/retarget with JSON body
